@@ -267,6 +267,34 @@ export default function App() {
     await mutate(() => api.archiveAccount(account.id), "Account archived.");
   }
 
+  async function deleteAssetClass(assetClass: AssetClass) {
+    if (!window.confirm(`Permanently delete “${assetClass.name}” and all accounts, transactions, and valuations in this asset class? This cannot be undone.`)) return;
+    await mutate(() => api.deleteAssetClass(assetClass.id), "Asset class and its investment records deleted.");
+  }
+
+  async function deleteAccount(account: Account) {
+    if (!window.confirm(`Permanently delete “${account.name}” and all its transactions and valuations? This cannot be undone.`)) return;
+    await mutate(() => api.deleteAccount(account.id), "Account and its investment records deleted.");
+  }
+
+  async function deleteTransaction(transaction: Transaction, accountId: string) {
+    if (!window.confirm(`Permanently delete this ${transaction.type === "invest" ? "investment" : "withdrawal"} of ${moneyText(transaction.amount)}? This cannot be undone.`)) return;
+    await mutate(
+      () => api.deleteTransaction(transaction.id),
+      "Transaction deleted.",
+      () => ({ kind: "history", accountId }),
+    );
+  }
+
+  async function deleteValuation(valuation: Valuation, accountId: string) {
+    if (!window.confirm(`Permanently delete the valuation of ${moneyText(valuation.totalValue)} dated ${dateText(valuation.date)}? This cannot be undone.`)) return;
+    await mutate(
+      () => api.deleteValuation(valuation.id),
+      "Valuation deleted.",
+      () => ({ kind: "history", accountId }),
+    );
+  }
+
   const historyRow = modal?.kind === "history" ? workspace.accounts.find((row) => row.account.id === modal.accountId) : undefined;
   const formattedDate = new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(new Date());
 
@@ -329,10 +357,10 @@ export default function App() {
           <div className="class-row" key={item.id}>
             <span className="class-color" style={{ backgroundColor: palette[index % palette.length] }} />
             <span className="class-name">{item.name}</span>
-            <span className="class-tools"><button aria-label={`Rename ${item.name}`} onClick={() => setModal({ kind: "asset-class", assetClass: item })}>✎</button><button aria-label={`Archive ${item.name}`} onClick={() => void archiveAssetClass(item)}>×</button></span>
+            <span className="class-tools"><button aria-label={`Rename ${item.name}`} onClick={() => setModal({ kind: "asset-class", assetClass: item })}>✎</button><button aria-label={`Archive ${item.name}`} title="Archive" onClick={() => void archiveAssetClass(item)}>×</button><button aria-label={`Delete ${item.name}`} title="Delete permanently" onClick={() => void deleteAssetClass(item)}>⌫</button></span>
           </div>
         ))}
-        <button className="add-class" onClick={() => setModal({ kind: "asset-class" })}>＋ Add asset class</button>
+            <button className="add-class" onClick={() => setModal({ kind: "asset-class" })}>＋ Add asset class</button>
         <div className="sidebar-bottom"><div className="avatar">FP</div><div><strong>My portfolio</strong><small>Personal workspace</small></div><span className="more">···</span></div>
       </aside>
 
@@ -362,7 +390,7 @@ export default function App() {
             <div className="table-wrap"><table><thead><tr><th>ACCOUNT</th><th>ASSET CLASS</th><th>TOTAL VALUE</th><th>TOTAL INVESTED</th><th>GAIN / LOSS</th><th>CHANGE IN GAIN</th><th>XIRR</th><th>LAST UPDATED</th><th /></tr></thead>
               <tbody>{accountRows.map(({ account, metrics }) => {
                 const assetClass = workspace.assetClasses.find((item) => item.id === account.assetClassId);
-                return <tr key={account.id}><td><div className="account-cell"><span className={`account-icon ${account.assetClassId}`} /> <strong>{account.name}</strong></div></td><td><span className="class-tag">{assetClass?.name ?? "Archived class"}</span></td><td className="amount">{moneyText(metrics.totalValue)}</td><td className="amount muted-amount">{moneyText(metrics.totalInvested)}</td><td><strong className={`gain-cell${(metrics.totalGain ?? 0) < 0 ? " negative-text" : ""}`}>{moneyText(metrics.totalGain)}</strong><small className="gain-percent">{percentText(metrics.totalGainPercent)}</small></td><td><strong className="gain-cell">{moneyText(metrics.changeInGain)}</strong><small className="gain-percent">{percentText(metrics.changeInGainPercent)}</small></td><td className="return-cell">{percentText(metrics.xirr)}</td><td className="date-cell">{dateText(metrics.valuationDate)}</td><td><div className="row-tools"><button onClick={() => setModal({ kind: "history", accountId: account.id })}>History</button><button onClick={() => setModal({ kind: "account", account })}>Edit</button><button onClick={() => void archiveAccount(account)}>Archive</button></div></td></tr>;
+                return <tr key={account.id}><td><div className="account-cell"><span className={`account-icon ${account.assetClassId}`} /> <strong>{account.name}</strong></div></td><td><span className="class-tag">{assetClass?.name ?? "Archived class"}</span></td><td className="amount">{moneyText(metrics.totalValue)}</td><td className="amount muted-amount">{moneyText(metrics.totalInvested)}</td><td><strong className={`gain-cell${(metrics.totalGain ?? 0) < 0 ? " negative-text" : ""}`}>{moneyText(metrics.totalGain)}</strong><small className="gain-percent">{percentText(metrics.totalGainPercent)}</small></td><td><strong className="gain-cell">{moneyText(metrics.changeInGain)}</strong><small className="gain-percent">{percentText(metrics.changeInGainPercent)}</small></td><td className="return-cell">{percentText(metrics.xirr)}</td><td className="date-cell">{dateText(metrics.valuationDate)}</td><td><div className="row-tools"><button onClick={() => setModal({ kind: "history", accountId: account.id })}>History</button><button onClick={() => setModal({ kind: "account", account })}>Edit</button><button onClick={() => void archiveAccount(account)}>Archive</button><button className="delete-action" onClick={() => void deleteAccount(account)}>Delete</button></div></td></tr>;
               })}</tbody>
               {accountRows.length > 0 && <tfoot><tr className="portfolio-total-row"><td><strong>Portfolio total</strong></td><td><small>{valuedAccounts.length}/{accountRows.length} valued</small></td><td className="amount">{moneyText(totalValue)}</td><td className="amount">{moneyText(totalInvested)}</td><td><strong className="gain-cell">{moneyText(totalGain)}</strong><small className="gain-percent">{percentText(totalGainPercent)}</small></td><td><strong className="gain-cell">{moneyText(accountRows.some((row) => row.metrics.changeInGain !== null) ? totalChangeInGain : null)}</strong><small className="gain-percent">{percentText(totalChangePercent)}</small></td><td className="return-cell">—</td><td /><td /></tr></tfoot>}
             </table></div>
@@ -418,7 +446,7 @@ export default function App() {
         <div className="history-list">{[
           ...historyRow.transactions.map((item) => ({ id: item.id, date: item.date, kind: item.type === "invest" ? "Investment" : "Withdrawal", amount: item.amount, note: item.comments, record: item })),
           ...historyRow.valuations.map((item) => ({ id: item.id, date: item.date, kind: "Valuation", amount: item.totalValue, note: item.comments, record: item })),
-        ].sort((a, b) => b.date.localeCompare(a.date)).map((item) => <div className="history-item" key={`${item.kind}-${item.id}`}><div className={`history-symbol ${item.kind.toLowerCase()}`}>{item.kind === "Valuation" ? "◉" : item.kind === "Investment" ? "↗" : "↙"}</div><div className="history-main"><strong>{item.kind}</strong><small>{dateText(item.date)}{item.note ? ` · ${item.note}` : ""}</small></div><strong className="history-amount">{moneyText(item.amount)}</strong><button className="edit-record" onClick={() => setModal(item.kind === "Valuation" ? { kind: "entry", mode: "valuation", accountId: historyRow.account.id, valuation: item.record as Valuation } : { kind: "entry", mode: "transaction", accountId: historyRow.account.id, transaction: item.record as Transaction })}>Edit</button></div>)}
+        ].sort((a, b) => b.date.localeCompare(a.date)).map((item) => <div className="history-item" key={`${item.kind}-${item.id}`}><div className={`history-symbol ${item.kind.toLowerCase()}`}>{item.kind === "Valuation" ? "◉" : item.kind === "Investment" ? "↗" : "↙"}</div><div className="history-main"><strong>{item.kind}</strong><small>{dateText(item.date)}{item.note ? ` · ${item.note}` : ""}</small></div><strong className="history-amount">{moneyText(item.amount)}</strong><button className="edit-record" onClick={() => setModal(item.kind === "Valuation" ? { kind: "entry", mode: "valuation", accountId: historyRow.account.id, valuation: item.record as Valuation } : { kind: "entry", mode: "transaction", accountId: historyRow.account.id, transaction: item.record as Transaction })}>Edit</button><button className="delete-record" aria-label={`Delete ${item.kind.toLowerCase()}`} onClick={() => item.kind === "Valuation" ? void deleteValuation(item.record as Valuation, historyRow.account.id) : void deleteTransaction(item.record as Transaction, historyRow.account.id)}>Delete</button></div>)}
           {!historyRow.transactions.length && !historyRow.valuations.length && <div className="empty-inline">No entries recorded for this account yet.</div>}
         </div>
       </Modal>}

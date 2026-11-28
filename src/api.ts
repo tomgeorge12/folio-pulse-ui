@@ -207,18 +207,26 @@ export const api = {
     request<ApiAssetClass>(`/asset-classes/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   archiveAssetClass: (id: string) =>
     request<ApiAssetClass>(`/asset-classes/${id}/archive`, { method: "POST" }),
+  deleteAssetClass: (id: string) =>
+    request<void>(`/asset-classes/${id}`, { method: "DELETE" }),
   createAccount: async (body: { asset_class_id: string; name: string; currency: string; notes?: string }) =>
     mapAccount(await request<ApiAccount>("/accounts", { method: "POST", body: JSON.stringify(body) })),
   updateAccount: async (id: string, body: { asset_class_id?: string; name?: string; currency?: string; notes?: string | null }) =>
     mapAccount(await request<ApiAccount>(`/accounts/${id}`, { method: "PATCH", body: JSON.stringify(body) })),
   archiveAccount: (id: string) =>
     request<ApiAccount>(`/accounts/${id}/archive`, { method: "POST" }),
+  deleteAccount: (id: string) =>
+    request<void>(`/accounts/${id}`, { method: "DELETE" }),
   createTransaction: (accountId: string, body: { date: string; type: TransactionType; amount: number; comments?: string }) =>
     request<ApiTransaction>(`/accounts/${accountId}/transactions`, { method: "POST", body: JSON.stringify(body) }),
   updateTransaction: (id: string, body: { date?: string; type?: TransactionType; amount?: number; comments?: string | null }) =>
     request<ApiTransaction>(`/transactions/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteTransaction: (id: string) =>
+    request<void>(`/transactions/${id}`, { method: "DELETE" }),
   createValuation: (accountId: string, body: { date: string; total_value: number; comments?: string }) =>
     request<ApiValuation>(`/accounts/${accountId}/valuations`, { method: "POST", body: JSON.stringify(body) }),
   updateValuation: (id: string, body: { date?: string; total_value?: number; comments?: string | null }) =>
     request<ApiValuation>(`/valuations/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteValuation: (id: string) =>
+    request<void>(`/valuations/${id}`, { method: "DELETE" }),
 };
