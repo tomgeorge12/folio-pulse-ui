@@ -1,6 +1,36 @@
 import type { Account, AccountMetrics, AccountSnapshot, AssetClass, Transaction, TransactionType, Valuation } from "./domain/types";
 
 const API_BASE = (import.meta.env.VITE_API_URL ?? "http://localhost:8000/api/v1").replace(/\/$/, "");
+const AUTH_SESSION_KEY = "folio-pulse-api-auth";
+
+export class AuthenticationRequiredError extends Error {
+  constructor() {
+    super("Sign in to access this portfolio.");
+    this.name = "AuthenticationRequiredError";
+  }
+}
+
+export function setApiCredentials(username: string, password: string): void {
+  sessionStorage.setItem(AUTH_SESSION_KEY, JSON.stringify({ username, password }));
+}
+
+export function clearApiCredentials(): void {
+  sessionStorage.removeItem(AUTH_SESSION_KEY);
+}
+
+function authorizationHeader(): Record<string, string> {
+  const saved = sessionStorage.getItem(AUTH_SESSION_KEY);
+  if (!saved) return {};
+  try {
+    const { username, password } = JSON.parse(saved) as { username: string; password: string };
+    const bytes = new TextEncoder().encode(`${username}:${password}`);
+    const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
+    return { Authorization: `Basic ${btoa(binary)}` };
+  } catch {
+    clearApiCredentials();
+    return {};
+  }
+}
 
 interface ApiAssetClass {
   id: string;
@@ -83,12 +113,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(`${API_BASE}${path}`, {
       ...init,
-      headers: { "Content-Type": "application/json", ...init?.headers },
+      headers: { "Content-Type": "application/json", ...authorizationHeader(), ...init?.headers },
     });
   } catch {
     throw new Error(`Can't reach the API at ${API_BASE}. Start the backend and try again.`);
   }
 
+  if (response.status === 401) throw new AuthenticationRequiredError();
   if (!response.ok) {
     const payload = await response.json().catch(() => null) as { detail?: unknown } | null;
     const detail = Array.isArray(payload?.detail)

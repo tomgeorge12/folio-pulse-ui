@@ -10,3 +10,11 @@ npm run dev
 ```
 
 The client expects the API at `http://localhost:8000/api/v1` by default. Set `VITE_API_URL` in a local `.env` file to override it.
+
+## Render deployment
+
+This repository includes `render.yaml` for a free Render Static Site. Create the site from this repository's Blueprint. Render builds with `npm ci && npm run build` and publishes `dist`.
+
+Set `VITE_API_URL` to the deployed backend URL ending in `/api/v1`, for example `https://folio-pulse-api.onrender.com/api/v1`. Vite embeds this value during the build, so save the setting and redeploy after changing it. Set the backend's `CORS_ORIGINS` to this site's exact `https://...onrender.com` origin.
+
+The deployed API requires the single-owner username and password configured on the backend. The sign-in screen holds those credentials in session storage for the current browser tab; signing out or closing the tab clears them.

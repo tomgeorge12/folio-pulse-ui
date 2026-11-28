@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api, loadWorkspace, type WorkspaceData } from "./api";
+import { api, AuthenticationRequiredError, clearApiCredentials, loadWorkspace, setApiCredentials, type WorkspaceData } from "./api";
 import type { Account, AssetClass, Transaction, TransactionType, Valuation } from "./domain/types";
 
 type EntryMode = "transaction" | "valuation";
@@ -59,6 +59,8 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [authRequired, setAuthRequired] = useState(false);
+  const [authError, setAuthError] = useState("");
   const [notice, setNotice] = useState("");
   const [chartRange, setChartRange] = useState<ChartRange>("ALL");
 
@@ -67,8 +69,14 @@ export default function App() {
     setError("");
     try {
       setWorkspace(await loadWorkspace());
+      setAuthRequired(false);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to load portfolio data.");
+      if (cause instanceof AuthenticationRequiredError) {
+        setAuthRequired(true);
+        setError("");
+      } else {
+        setError(cause instanceof Error ? cause.message : "Unable to load portfolio data.");
+      }
     } finally {
       setLoading(false);
     }
@@ -262,6 +270,51 @@ export default function App() {
   const historyRow = modal?.kind === "history" ? workspace.accounts.find((row) => row.account.id === modal.accountId) : undefined;
   const formattedDate = new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(new Date());
 
+  async function signIn(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setApiCredentials(String(form.get("username") ?? ""), String(form.get("password") ?? ""));
+    setAuthError("");
+    setLoading(true);
+    try {
+      setWorkspace(await loadWorkspace());
+      setAuthRequired(false);
+    } catch (cause) {
+      clearApiCredentials();
+      setAuthRequired(true);
+      setAuthError(cause instanceof AuthenticationRequiredError
+        ? "The username or password is incorrect."
+        : cause instanceof Error ? cause.message : "Unable to connect to the API.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function signOut() {
+    clearApiCredentials();
+    setWorkspace(emptyWorkspace);
+    setAuthError("");
+    setAuthRequired(true);
+  }
+
+  if (authRequired) {
+    return (
+      <main className="auth-screen">
+        <section className="auth-card">
+          <div className="brand auth-brand"><span className="brand-mark">F</span><span>folio<span className="brand-light">pulse</span></span></div>
+          <h1>Sign in to your portfolio</h1>
+          <p>This private workspace is protected by its owner credentials.</p>
+          {authError && <div className="modal-error" role="alert">{authError}</div>}
+          <form className="form-body" onSubmit={(event) => void signIn(event)}>
+            <label>Username<input name="username" autoComplete="username" required autoFocus /></label>
+            <label>Password<input name="password" type="password" autoComplete="current-password" required /></label>
+            <button className="primary-button auth-submit" type="submit" disabled={loading}>{loading ? "Connecting…" : "Sign in"}</button>
+          </form>
+        </section>
+      </main>
+    );
+  }
+
   return (
     <main className="shell">
       <aside className="sidebar">
@@ -284,7 +337,7 @@ export default function App() {
       </aside>
 
       <section className="main-area">
-        <header className="topbar"><div className="breadcrumb">Portfolio <span>/</span> Overview</div><div className="top-actions"><span className={`updated${error ? " offline" : ""}`}><i />{loading ? "Loading portfolio" : error ? "API unavailable" : "Connected to portfolio"}</span><div className="avatar small">FP</div></div></header>
+        <header className="topbar"><div className="breadcrumb">Portfolio <span>/</span> Overview</div><div className="top-actions"><span className={`updated${error ? " offline" : ""}`}><i />{loading ? "Loading portfolio" : error ? "API unavailable" : "Connected to portfolio"}</span><button className="sign-out-button" onClick={signOut}>Sign out</button><div className="avatar small">FP</div></div></header>
         <div className="content">
           <div className="page-heading"><div><div className="eyebrow">{formattedDate.toUpperCase()}</div><h1>Your portfolio</h1><p>A clear view of everything you’re building.</p></div><button className="primary-button" onClick={() => setModal({ kind: "entry", mode: "transaction" })}>＋ <span>Add entry</span></button></div>
           {error && <div className="notice error-notice"><span>{error}</span><button onClick={() => void refresh()}>Retry</button></div>}
