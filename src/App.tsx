@@ -5,6 +5,8 @@ import type { Account, AssetClass, Transaction, TransactionType, Valuation } fro
 
 type EntryMode = "transaction" | "valuation";
 type ChartRange = "1M" | "3M" | "1Y" | "ALL";
+type AccountSortKey = "name" | "assetClass" | "totalValue" | "totalInvested" | "totalGain" | "changeInGain" | "xirr" | "valuationDate";
+type SortDirection = "asc" | "desc";
 interface EntryDraft {
   date?: string;
   type?: TransactionType;
@@ -36,6 +38,10 @@ function percentText(value: number | null): string {
   return value === null || !Number.isFinite(value) ? "—" : `${(value * 100).toFixed(2)}%`;
 }
 
+function negativeClass(value: number | null): string {
+  return value !== null && value < 0 ? " negative-text" : "";
+}
+
 function dateText(value: string | null): string {
   if (!value) return "—";
   return new Date(`${value}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
@@ -63,6 +69,22 @@ export default function App() {
   const [authError, setAuthError] = useState("");
   const [notice, setNotice] = useState("");
   const [chartRange, setChartRange] = useState<ChartRange>("ALL");
+  const [accountSearch, setAccountSearch] = useState("");
+  const [assetClassFilter, setAssetClassFilter] = useState("all");
+  const [minValueFilter, setMinValueFilter] = useState("");
+  const [maxValueFilter, setMaxValueFilter] = useState("");
+  const [minInvestedFilter, setMinInvestedFilter] = useState("");
+  const [maxInvestedFilter, setMaxInvestedFilter] = useState("");
+  const [minGainFilter, setMinGainFilter] = useState("");
+  const [maxGainFilter, setMaxGainFilter] = useState("");
+  const [minChangeFilter, setMinChangeFilter] = useState("");
+  const [maxChangeFilter, setMaxChangeFilter] = useState("");
+  const [minXirrFilter, setMinXirrFilter] = useState("");
+  const [maxXirrFilter, setMaxXirrFilter] = useState("");
+  const [fromDateFilter, setFromDateFilter] = useState("");
+  const [toDateFilter, setToDateFilter] = useState("");
+  const [sortKey, setSortKey] = useState<AccountSortKey>("name");
+  const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -85,6 +107,73 @@ export default function App() {
   useEffect(() => { void refresh(); }, [refresh]);
 
   const accountRows = workspace.accounts;
+  const displayedAccounts = useMemo(() => {
+    const parseFilter = (value: string) => value.trim() === "" ? null : Number(value);
+    const minValue = parseFilter(minValueFilter);
+    const maxValue = parseFilter(maxValueFilter);
+    const minInvested = parseFilter(minInvestedFilter);
+    const maxInvested = parseFilter(maxInvestedFilter);
+    const minGain = parseFilter(minGainFilter);
+    const maxGain = parseFilter(maxGainFilter);
+    const minChange = parseFilter(minChangeFilter);
+    const maxChange = parseFilter(maxChangeFilter);
+    const minXirr = parseFilter(minXirrFilter);
+    const maxXirr = parseFilter(maxXirrFilter);
+    const search = accountSearch.trim().toLocaleLowerCase();
+    const filtered = accountRows.filter(({ account, metrics }) => {
+      if (search && !account.name.toLocaleLowerCase().includes(search)) return false;
+      if (assetClassFilter !== "all" && account.assetClassId !== assetClassFilter) return false;
+      if (minValue !== null && (metrics.totalValue === null || metrics.totalValue < minValue)) return false;
+      if (maxValue !== null && (metrics.totalValue === null || metrics.totalValue > maxValue)) return false;
+      if (minInvested !== null && metrics.totalInvested < minInvested) return false;
+      if (maxInvested !== null && metrics.totalInvested > maxInvested) return false;
+      if (minGain !== null && (metrics.totalGain === null || metrics.totalGain < minGain)) return false;
+      if (maxGain !== null && (metrics.totalGain === null || metrics.totalGain > maxGain)) return false;
+      if (minChange !== null && (metrics.changeInGain === null || metrics.changeInGain < minChange)) return false;
+      if (maxChange !== null && (metrics.changeInGain === null || metrics.changeInGain > maxChange)) return false;
+      if (minXirr !== null && (metrics.xirr === null || metrics.xirr < minXirr / 100)) return false;
+      if (maxXirr !== null && (metrics.xirr === null || metrics.xirr > maxXirr / 100)) return false;
+      if (fromDateFilter && (!metrics.valuationDate || metrics.valuationDate < fromDateFilter)) return false;
+      if (toDateFilter && (!metrics.valuationDate || metrics.valuationDate > toDateFilter)) return false;
+      return true;
+    });
+    const compareNullable = (left: number | string | null, right: number | string | null) => {
+      if (left === null) return right === null ? 0 : 1;
+      if (right === null) return -1;
+      return typeof left === "string" && typeof right === "string"
+        ? left.localeCompare(right, undefined, { sensitivity: "base" })
+        : Number(left) - Number(right);
+    };
+    return filtered.sort((left, right) => {
+      let leftValue: number | string | null;
+      let rightValue: number | string | null;
+      if (sortKey === "name") {
+        leftValue = left.account.name;
+        rightValue = right.account.name;
+      } else if (sortKey === "assetClass") {
+        leftValue = workspace.assetClasses.find((item) => item.id === left.account.assetClassId)?.name ?? "";
+        rightValue = workspace.assetClasses.find((item) => item.id === right.account.assetClassId)?.name ?? "";
+      } else {
+        leftValue = left.metrics[sortKey];
+        rightValue = right.metrics[sortKey];
+      }
+      if (leftValue === null) return rightValue === null ? left.account.name.localeCompare(right.account.name) : 1;
+      if (rightValue === null) return -1;
+      const comparison = compareNullable(leftValue, rightValue);
+      if (comparison === 0) return left.account.name.localeCompare(right.account.name, undefined, { sensitivity: "base" });
+      return sortDirection === "asc" ? comparison : -comparison;
+    });
+  }, [accountRows, workspace.assetClasses, accountSearch, assetClassFilter, minValueFilter, maxValueFilter, minInvestedFilter, maxInvestedFilter, minGainFilter, maxGainFilter, minChangeFilter, maxChangeFilter, minXirrFilter, maxXirrFilter, fromDateFilter, toDateFilter, sortKey, sortDirection]);
+  const displayedValuedAccounts = displayedAccounts.filter((row) => row.metrics.totalValue !== null);
+  const displayedTotalValue = displayedValuedAccounts.reduce((sum, row) => sum + (row.metrics.totalValue ?? 0), 0);
+  const displayedTotalInvested = displayedAccounts.reduce((sum, row) => sum + row.metrics.totalInvested, 0);
+  const displayedValuedInvested = displayedValuedAccounts.reduce((sum, row) => sum + row.metrics.totalInvested, 0);
+  const displayedTotalGain = displayedValuedAccounts.reduce((sum, row) => sum + (row.metrics.totalGain ?? 0), 0);
+  const displayedTotalGainPercent = displayedValuedInvested === 0 ? null : displayedTotalGain / displayedValuedInvested;
+  const displayedChangeRows = displayedAccounts.filter((row) => row.metrics.changeInGain !== null);
+  const displayedTotalChange = displayedChangeRows.reduce((sum, row) => sum + (row.metrics.changeInGain ?? 0), 0);
+  const displayedChangeBase = displayedChangeRows.reduce((sum, row) => sum + (row.valuations.length > 1 ? row.valuations.slice().sort((a, b) => a.date.localeCompare(b.date)).at(-2)?.totalValue ?? 0 : 0), 0);
+  const displayedChangePercent = displayedChangeBase === 0 ? null : displayedTotalChange / displayedChangeBase;
   const valuedAccounts = accountRows.filter((row) => row.metrics.totalValue !== null);
   const totalValue = valuedAccounts.reduce((sum, row) => sum + (row.metrics.totalValue ?? 0), 0);
   const totalInvested = accountRows.reduce((sum, row) => sum + row.metrics.totalInvested, 0);
@@ -93,9 +182,6 @@ export default function App() {
     ? valuedAccounts.reduce((sum, row) => sum + (row.metrics.totalGain ?? 0), 0)
     : null;
   const totalGainPercent = totalGain === null || valuedInvested === 0 ? null : totalGain / valuedInvested;
-  const totalChangeInGain = accountRows.reduce((sum, row) => sum + (row.metrics.changeInGain ?? 0), 0);
-  const totalChangeBase = accountRows.reduce((sum, row) => sum + (row.metrics.changeInGain === null ? 0 : (row.valuations.length > 1 ? row.valuations.slice().sort((a, b) => a.date.localeCompare(b.date)).at(-2)?.totalValue ?? 0 : 0)), 0);
-  const totalChangePercent = totalChangeBase === 0 ? null : totalChangeInGain / totalChangeBase;
   const allocation = workspace.assetClasses.map((assetClass) => ({
     ...assetClass,
     value: valuedAccounts.filter((row) => row.account.assetClassId === assetClass.id)
@@ -325,6 +411,37 @@ export default function App() {
     setAuthRequired(true);
   }
 
+  function setSort(key: AccountSortKey) {
+    if (sortKey === key) {
+      setSortDirection((current) => current === "asc" ? "desc" : "asc");
+    } else {
+      setSortKey(key);
+      setSortDirection(key === "name" || key === "assetClass" ? "asc" : "desc");
+    }
+  }
+
+  function sortHeading(label: string, key: AccountSortKey) {
+    const active = sortKey === key;
+    return <th aria-sort={active ? sortDirection === "asc" ? "ascending" : "descending" : "none"}><button className="sort-heading" onClick={() => setSort(key)}>{label}<span aria-hidden="true">{active ? sortDirection === "asc" ? "↑" : "↓" : "↕"}</span></button></th>;
+  }
+
+  function clearAccountFilters() {
+    setAccountSearch("");
+    setAssetClassFilter("all");
+    setMinValueFilter("");
+    setMaxValueFilter("");
+    setMinInvestedFilter("");
+    setMaxInvestedFilter("");
+    setMinGainFilter("");
+    setMaxGainFilter("");
+    setMinChangeFilter("");
+    setMaxChangeFilter("");
+    setMinXirrFilter("");
+    setMaxXirrFilter("");
+    setFromDateFilter("");
+    setToDateFilter("");
+  }
+
   if (authRequired) {
     return (
       <main className="auth-screen">
@@ -373,8 +490,8 @@ export default function App() {
 
           <section className="metrics-grid">
             <article className="metric-card featured"><div className="card-label">TOTAL VALUE <span className="info">i</span></div><div className="metric-value">{moneyText(totalValue)}</div><div className="metric-foot"><span className={`positive-pill${(totalGainPercent ?? 0) < 0 ? " negative-pill" : ""}`}>{percentText(totalGainPercent)}</span><span>gain on valued accounts</span></div><div className="metric-sub">{valuedAccounts.length} of {accountRows.length} accounts valued</div></article>
-            <article className="metric-card"><div className="card-label">TOTAL INVESTED <span className="tiny-icon">↗</span></div><div className="metric-value">{moneyText(totalInvested)}</div><div className="metric-sub">Across {accountRows.length} accounts</div></article>
-            <article className="metric-card"><div className="card-label">TOTAL GAIN <span className="tiny-icon green">↗</span></div><div className={`metric-value${(totalGain ?? 0) < 0 ? " negative-text" : " green-text"}`}>{moneyText(totalGain)}</div><div className="metric-sub">{valuedAccounts.length} valued account{valuedAccounts.length === 1 ? "" : "s"} · {percentText(totalGainPercent)}</div><div className="gain-track"><i style={{ width: `${totalValue && totalGain !== null ? Math.min(100, Math.max(0, (totalGain / totalValue) * 100)) : 0}%` }} /></div><div className="track-labels"><span>Invested</span><span>Growth</span></div></article>
+            <article className="metric-card"><div className="card-label">TOTAL INVESTED <span className="tiny-icon">↗</span></div><div className={`metric-value${negativeClass(totalInvested)}`}>{moneyText(totalInvested)}</div><div className="metric-sub">Across {accountRows.length} accounts</div></article>
+            <article className="metric-card"><div className="card-label">TOTAL GAIN <span className="tiny-icon green">↗</span></div><div className={`metric-value${(totalGain ?? 0) < 0 ? " negative-text" : " green-text"}`}>{moneyText(totalGain)}</div><div className="metric-sub">{valuedAccounts.length} valued account{valuedAccounts.length === 1 ? "" : "s"} · <span className={negativeClass(totalGainPercent)}>{percentText(totalGainPercent)}</span></div><div className="gain-track"><i style={{ width: `${totalValue && totalGain !== null ? Math.min(100, Math.max(0, (totalGain / totalValue) * 100)) : 0}%` }} /></div><div className="track-labels"><span>Invested</span><span>Growth</span></div></article>
             <article className="metric-card"><div className="card-label">ANNUALIZED RETURN <span className="info">i</span></div><div className="metric-value">—</div><div className="metric-sub">Portfolio XIRR</div><div className="return-note">XIRR is shown per account below.</div></article>
           </section>
 
@@ -387,15 +504,27 @@ export default function App() {
           </section>
 
           <section className="panel accounts-panel" id="accounts"><div className="panel-heading"><div><h2>Accounts</h2><p>Your investment accounts and latest performance</p></div><button className="text-button" onClick={() => setModal({ kind: "account" })}>＋ Add account</button></div>
-            <div className="table-wrap"><table><thead><tr><th>ACCOUNT</th><th>ASSET CLASS</th><th>TOTAL VALUE</th><th>TOTAL INVESTED</th><th>GAIN / LOSS</th><th>CHANGE IN GAIN</th><th>XIRR</th><th>LAST UPDATED</th><th /></tr></thead>
-              <tbody>{accountRows.map(({ account, metrics }) => {
+            <div className="account-filters" aria-label="Filter accounts">
+              <label className="filter-group">Account<input type="search" value={accountSearch} onChange={(event) => setAccountSearch(event.target.value)} placeholder="Search name" /></label>
+              <label className="filter-group">Asset class<select value={assetClassFilter} onChange={(event) => setAssetClassFilter(event.target.value)}><option value="all">All classes</option>{workspace.assetClasses.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+              <NumericRangeFilter label="Total value (INR)" min={minValueFilter} max={maxValueFilter} setMin={setMinValueFilter} setMax={setMaxValueFilter} />
+              <NumericRangeFilter label="Total invested (INR)" min={minInvestedFilter} max={maxInvestedFilter} setMin={setMinInvestedFilter} setMax={setMaxInvestedFilter} />
+              <NumericRangeFilter label="Gain / loss (INR)" min={minGainFilter} max={maxGainFilter} setMin={setMinGainFilter} setMax={setMaxGainFilter} />
+              <NumericRangeFilter label="Change in gain (INR)" min={minChangeFilter} max={maxChangeFilter} setMin={setMinChangeFilter} setMax={setMaxChangeFilter} />
+              <NumericRangeFilter label="XIRR (%)" min={minXirrFilter} max={maxXirrFilter} setMin={setMinXirrFilter} setMax={setMaxXirrFilter} step="0.1" />
+              <DateRangeFilter min={fromDateFilter} max={toDateFilter} setMin={setFromDateFilter} setMax={setToDateFilter} />
+              <button className="clear-filters" onClick={clearAccountFilters}>Clear filters</button>
+            </div>
+            <div className="table-wrap"><table><thead><tr>{sortHeading("ACCOUNT", "name")}{sortHeading("ASSET CLASS", "assetClass")}{sortHeading("TOTAL VALUE", "totalValue")}{sortHeading("TOTAL INVESTED", "totalInvested")}{sortHeading("GAIN / LOSS", "totalGain")}{sortHeading("CHANGE IN GAIN", "changeInGain")}{sortHeading("XIRR", "xirr")}{sortHeading("LAST UPDATED", "valuationDate")}<th /></tr></thead>
+              <tbody>{displayedAccounts.map(({ account, metrics }) => {
                 const assetClass = workspace.assetClasses.find((item) => item.id === account.assetClassId);
-                return <tr key={account.id}><td><div className="account-cell"><span className={`account-icon ${account.assetClassId}`} /> <strong>{account.name}</strong></div></td><td><span className="class-tag">{assetClass?.name ?? "Archived class"}</span></td><td className="amount">{moneyText(metrics.totalValue)}</td><td className="amount muted-amount">{moneyText(metrics.totalInvested)}</td><td><strong className={`gain-cell${(metrics.totalGain ?? 0) < 0 ? " negative-text" : ""}`}>{moneyText(metrics.totalGain)}</strong><small className="gain-percent">{percentText(metrics.totalGainPercent)}</small></td><td><strong className="gain-cell">{moneyText(metrics.changeInGain)}</strong><small className="gain-percent">{percentText(metrics.changeInGainPercent)}</small></td><td className="return-cell">{percentText(metrics.xirr)}</td><td className="date-cell">{dateText(metrics.valuationDate)}</td><td><div className="row-tools"><button onClick={() => setModal({ kind: "history", accountId: account.id })}>History</button><button onClick={() => setModal({ kind: "account", account })}>Edit</button><button onClick={() => void archiveAccount(account)}>Archive</button><button className="delete-action" onClick={() => void deleteAccount(account)}>Delete</button></div></td></tr>;
+                return <tr key={account.id}><td><div className="account-cell"><span className={`account-icon ${account.assetClassId}`} /> <strong>{account.name}</strong></div></td><td><span className="class-tag">{assetClass?.name ?? "Archived class"}</span></td><td className={`amount${negativeClass(metrics.totalValue)}`}>{moneyText(metrics.totalValue)}</td><td className={`amount muted-amount${negativeClass(metrics.totalInvested)}`}>{moneyText(metrics.totalInvested)}</td><td><strong className={`gain-cell${negativeClass(metrics.totalGain)}`}>{moneyText(metrics.totalGain)}</strong><small className={`gain-percent${negativeClass(metrics.totalGainPercent)}`}>{percentText(metrics.totalGainPercent)}</small></td><td><strong className={`gain-cell${negativeClass(metrics.changeInGain)}`}>{moneyText(metrics.changeInGain)}</strong><small className={`gain-percent${negativeClass(metrics.changeInGainPercent)}`}>{percentText(metrics.changeInGainPercent)}</small></td><td className={`return-cell${negativeClass(metrics.xirr)}`}>{percentText(metrics.xirr)}</td><td className="date-cell">{dateText(metrics.valuationDate)}</td><td><div className="row-tools"><button onClick={() => setModal({ kind: "history", accountId: account.id })}>History</button><button onClick={() => setModal({ kind: "account", account })}>Edit</button><button onClick={() => void archiveAccount(account)}>Archive</button><button className="delete-action" onClick={() => void deleteAccount(account)}>Delete</button></div></td></tr>;
               })}</tbody>
-              {accountRows.length > 0 && <tfoot><tr className="portfolio-total-row"><td><strong>Portfolio total</strong></td><td><small>{valuedAccounts.length}/{accountRows.length} valued</small></td><td className="amount">{moneyText(totalValue)}</td><td className="amount">{moneyText(totalInvested)}</td><td><strong className="gain-cell">{moneyText(totalGain)}</strong><small className="gain-percent">{percentText(totalGainPercent)}</small></td><td><strong className="gain-cell">{moneyText(accountRows.some((row) => row.metrics.changeInGain !== null) ? totalChangeInGain : null)}</strong><small className="gain-percent">{percentText(totalChangePercent)}</small></td><td className="return-cell">—</td><td /><td /></tr></tfoot>}
+              {displayedAccounts.length > 0 && <tfoot><tr className="portfolio-total-row"><td><strong>Filtered total</strong></td><td><small>{displayedValuedAccounts.length}/{displayedAccounts.length} valued</small></td><td className={`amount${negativeClass(displayedTotalValue)}`}>{moneyText(displayedTotalValue)}</td><td className={`amount${negativeClass(displayedTotalInvested)}`}>{moneyText(displayedTotalInvested)}</td><td><strong className={`gain-cell${negativeClass(displayedTotalGain)}`}>{moneyText(displayedValuedAccounts.length ? displayedTotalGain : null)}</strong><small className={`gain-percent${negativeClass(displayedTotalGainPercent)}`}>{percentText(displayedTotalGainPercent)}</small></td><td><strong className={`gain-cell${negativeClass(displayedChangeRows.length ? displayedTotalChange : null)}`}>{moneyText(displayedChangeRows.length ? displayedTotalChange : null)}</strong><small className={`gain-percent${negativeClass(displayedChangePercent)}`}>{percentText(displayedChangePercent)}</small></td><td className="return-cell">—</td><td /><td /></tr></tfoot>}
             </table></div>
             {!loading && accountRows.length === 0 && !error && <div className="empty-table"><div className="empty-mark">＋</div><strong>No accounts yet</strong><span>Create an asset class, then add an account to start tracking.</span><button className="primary-button" onClick={() => setModal({ kind: "asset-class" })}>Add asset class</button></div>}
-            <div className="table-footer"><span>Showing <strong>{accountRows.length}</strong> accounts</span><button className="add-account" onClick={() => setModal({ kind: "account" })}>＋ Add account</button></div>
+            {accountRows.length > 0 && displayedAccounts.length === 0 && <div className="empty-inline">No accounts match these filters. <button className="inline-add-link" onClick={clearAccountFilters}>Clear filters</button></div>}
+            <div className="table-footer"><span>Showing <strong>{displayedAccounts.length}</strong> of <strong>{accountRows.length}</strong> accounts</span><button className="add-account" onClick={() => setModal({ kind: "account" })}>＋ Add account</button></div>
           </section>
           <footer className="page-footer"><span>Values use the latest recorded valuation for each account.</span><span>Portfolio totals are displayed in INR.</span></footer>
         </div>
@@ -440,13 +569,13 @@ export default function App() {
       </Modal>}
 
       {modal?.kind === "history" && historyRow && <Modal title={historyRow.account.name} subtitle={`${workspace.assetClasses.find((item) => item.id === historyRow.account.assetClassId)?.name ?? "Account"} · ${historyRow.account.currency}`} onClose={() => setModal(null)} wide error={error}>
-        <div className="history-summary"><div><small>Total value</small><strong>{moneyText(historyRow.metrics.totalValue)}</strong></div><div><small>Total invested</small><strong>{moneyText(historyRow.metrics.totalInvested)}</strong></div><div><small>Gain</small><strong>{moneyText(historyRow.metrics.totalGain)} <em>{percentText(historyRow.metrics.totalGainPercent)}</em></strong></div><div><small>XIRR</small><strong>{percentText(historyRow.metrics.xirr)}</strong></div></div>
-        <div className="snapshot-section"><div className="snapshot-title">Performance by valuation date</div>{historyRow.snapshots.length ? <div className="snapshot-table-wrap"><table className="snapshot-table"><thead><tr><th>DATE</th><th>VALUE</th><th>INVESTED</th><th>GAIN</th><th>CHANGE IN GAIN</th><th>XIRR</th></tr></thead><tbody>{[...historyRow.snapshots].reverse().map((snapshot) => <tr key={snapshot.valuationDate}><td>{dateText(snapshot.valuationDate)}</td><td>{moneyText(snapshot.totalValue)}</td><td>{moneyText(snapshot.totalInvested)}</td><td><strong>{moneyText(snapshot.totalGain)}</strong><small>{percentText(snapshot.totalGainPercent)}</small></td><td><strong>{moneyText(snapshot.changeInGain)}</strong><small>{percentText(snapshot.changeInGainPercent)}</small></td><td>{percentText(snapshot.xirr)}</td></tr>)}</tbody></table></div> : <div className="empty-inline">Add a valuation to start tracking performance over time.</div>}</div>
+        <div className="history-summary"><div><small>Total value</small><strong className={negativeClass(historyRow.metrics.totalValue)}>{moneyText(historyRow.metrics.totalValue)}</strong></div><div><small>Total invested</small><strong className={negativeClass(historyRow.metrics.totalInvested)}>{moneyText(historyRow.metrics.totalInvested)}</strong></div><div><small>Gain</small><strong className={negativeClass(historyRow.metrics.totalGain)}>{moneyText(historyRow.metrics.totalGain)} <em className={negativeClass(historyRow.metrics.totalGainPercent)}>{percentText(historyRow.metrics.totalGainPercent)}</em></strong></div><div><small>XIRR</small><strong className={negativeClass(historyRow.metrics.xirr)}>{percentText(historyRow.metrics.xirr)}</strong></div></div>
+        <div className="snapshot-section"><div className="snapshot-title">Performance by valuation date</div>{historyRow.snapshots.length ? <div className="snapshot-table-wrap"><table className="snapshot-table"><thead><tr><th>DATE</th><th>VALUE</th><th>INVESTED</th><th>GAIN</th><th>CHANGE IN GAIN</th><th>XIRR</th></tr></thead><tbody>{[...historyRow.snapshots].reverse().map((snapshot) => <tr key={snapshot.valuationDate}><td>{dateText(snapshot.valuationDate)}</td><td className={negativeClass(snapshot.totalValue)}>{moneyText(snapshot.totalValue)}</td><td className={negativeClass(snapshot.totalInvested)}>{moneyText(snapshot.totalInvested)}</td><td><strong className={negativeClass(snapshot.totalGain)}>{moneyText(snapshot.totalGain)}</strong><small className={negativeClass(snapshot.totalGainPercent)}>{percentText(snapshot.totalGainPercent)}</small></td><td><strong className={negativeClass(snapshot.changeInGain)}>{moneyText(snapshot.changeInGain)}</strong><small className={negativeClass(snapshot.changeInGainPercent)}>{percentText(snapshot.changeInGainPercent)}</small></td><td className={negativeClass(snapshot.xirr)}>{percentText(snapshot.xirr)}</td></tr>)}</tbody></table></div> : <div className="empty-inline">Add a valuation to start tracking performance over time.</div>}</div>
         <div className="history-actions"><button className="secondary-button" onClick={() => setModal({ kind: "entry", mode: "transaction", accountId: historyRow.account.id })}>＋ Transaction</button><button className="secondary-button" onClick={() => setModal({ kind: "entry", mode: "valuation", accountId: historyRow.account.id })}>＋ Valuation</button></div>
         <div className="history-list">{[
           ...historyRow.transactions.map((item) => ({ id: item.id, date: item.date, kind: item.type === "invest" ? "Investment" : "Withdrawal", amount: item.amount, note: item.comments, record: item })),
           ...historyRow.valuations.map((item) => ({ id: item.id, date: item.date, kind: "Valuation", amount: item.totalValue, note: item.comments, record: item })),
-        ].sort((a, b) => b.date.localeCompare(a.date)).map((item) => <div className="history-item" key={`${item.kind}-${item.id}`}><div className={`history-symbol ${item.kind.toLowerCase()}`}>{item.kind === "Valuation" ? "◉" : item.kind === "Investment" ? "↗" : "↙"}</div><div className="history-main"><strong>{item.kind}</strong><small>{dateText(item.date)}{item.note ? ` · ${item.note}` : ""}</small></div><strong className="history-amount">{moneyText(item.amount)}</strong><button className="edit-record" onClick={() => setModal(item.kind === "Valuation" ? { kind: "entry", mode: "valuation", accountId: historyRow.account.id, valuation: item.record as Valuation } : { kind: "entry", mode: "transaction", accountId: historyRow.account.id, transaction: item.record as Transaction })}>Edit</button><button className="delete-record" aria-label={`Delete ${item.kind.toLowerCase()}`} onClick={() => item.kind === "Valuation" ? void deleteValuation(item.record as Valuation, historyRow.account.id) : void deleteTransaction(item.record as Transaction, historyRow.account.id)}>Delete</button></div>)}
+        ].sort((a, b) => b.date.localeCompare(a.date)).map((item) => <div className="history-item" key={`${item.kind}-${item.id}`}><div className={`history-symbol ${item.kind.toLowerCase()}`}>{item.kind === "Valuation" ? "◉" : item.kind === "Investment" ? "↗" : "↙"}</div><div className="history-main"><strong>{item.kind}</strong><small>{dateText(item.date)}{item.note ? ` · ${item.note}` : ""}</small></div><strong className={`history-amount${item.kind === "Withdrawal" ? " negative-text" : ""}`}>{moneyText(item.kind === "Withdrawal" ? -item.amount : item.amount)}</strong><button className="edit-record" onClick={() => setModal(item.kind === "Valuation" ? { kind: "entry", mode: "valuation", accountId: historyRow.account.id, valuation: item.record as Valuation } : { kind: "entry", mode: "transaction", accountId: historyRow.account.id, transaction: item.record as Transaction })}>Edit</button><button className="delete-record" aria-label={`Delete ${item.kind.toLowerCase()}`} onClick={() => item.kind === "Valuation" ? void deleteValuation(item.record as Valuation, historyRow.account.id) : void deleteTransaction(item.record as Transaction, historyRow.account.id)}>Delete</button></div>)}
           {!historyRow.transactions.length && !historyRow.valuations.length && <div className="empty-inline">No entries recorded for this account yet.</div>}
         </div>
       </Modal>}
@@ -456,4 +585,12 @@ export default function App() {
 
 function FormActions({ saving, onCancel, submitLabel, disabled = false }: { saving: boolean; onCancel: () => void; submitLabel: string; disabled?: boolean }) {
   return <div className="form-actions"><button className="cancel-button" type="button" onClick={onCancel}>Cancel</button><button className="primary-button" type="submit" disabled={saving || disabled}>{saving ? "Saving…" : submitLabel}</button></div>;
+}
+
+function NumericRangeFilter({ label, min, max, setMin, setMax, step = "any" }: { label: string; min: string; max: string; setMin: (value: string) => void; setMax: (value: string) => void; step?: string }) {
+  return <fieldset className="filter-group range-filter"><legend>{label}</legend><div className="filter-range-inputs"><input aria-label={`${label} minimum`} type="number" step={step} value={min} onChange={(event) => setMin(event.target.value)} placeholder="Min" /><input aria-label={`${label} maximum`} type="number" step={step} value={max} onChange={(event) => setMax(event.target.value)} placeholder="Max" /></div></fieldset>;
+}
+
+function DateRangeFilter({ min, max, setMin, setMax }: { min: string; max: string; setMin: (value: string) => void; setMax: (value: string) => void }) {
+  return <fieldset className="filter-group range-filter"><legend>Last updated</legend><div className="filter-range-inputs"><input aria-label="Last updated from" type="date" value={min} onChange={(event) => setMin(event.target.value)} /><input aria-label="Last updated to" type="date" value={max} onChange={(event) => setMax(event.target.value)} /></div></fieldset>;
 }
