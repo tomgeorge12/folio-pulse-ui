@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { NavLink, useMatch, useNavigate } from "react-router-dom";
 import { api, AuthenticationRequiredError, clearApiCredentials, loadWorkspace, setApiCredentials, type WorkspaceData } from "./api";
 import type { Account, AssetClass, Transaction, TransactionType, Valuation } from "./domain/types";
 
@@ -47,6 +48,44 @@ function dateText(value: string | null): string {
   return new Date(`${value}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 }
 
+type ValueHistoryPoint = { date: string; value: number; valuedCount: number };
+
+function buildValueHistory(accounts: WorkspaceData["accounts"]): ValueHistoryPoint[] {
+  const dates = [...new Set(accounts.flatMap((row) => row.valuations.map((valuation) => valuation.date)))].sort();
+  const series = accounts.map((row) => row.valuations.slice().sort((a, b) => a.date.localeCompare(b.date)));
+  const positions = series.map(() => 0);
+  const latestValues: Array<number | null> = series.map(() => null);
+  let runningValue = 0;
+  let valuedCount = 0;
+  return dates.map((date) => {
+    for (let index = 0; index < series.length; index += 1) {
+      while (positions[index] < series[index].length && series[index][positions[index]].date <= date) {
+        const nextValue = series[index][positions[index]].totalValue;
+        const previousValue = latestValues[index];
+        runningValue += nextValue - (previousValue ?? 0);
+        if (previousValue === null) valuedCount += 1;
+        latestValues[index] = nextValue;
+        positions[index] += 1;
+      }
+    }
+    return { date, value: runningValue, valuedCount };
+  }).filter((point) => point.valuedCount > 0);
+}
+
+function trimValueHistory(history: ValueHistoryPoint[], range: ChartRange): ValueHistoryPoint[] {
+  if (!history.length) return [];
+  const latestDate = new Date(`${history[history.length - 1].date}T00:00:00Z`);
+  const days = range === "1M" ? 30 : range === "3M" ? 90 : range === "1Y" ? 365 : null;
+  const filtered = days === null ? history : history.filter((point) => {
+    const cutoff = new Date(latestDate);
+    cutoff.setUTCDate(cutoff.getUTCDate() - days);
+    return point.date >= cutoff.toISOString().slice(0, 10);
+  });
+  if (filtered.length <= 70) return filtered;
+  const step = (filtered.length - 1) / 69;
+  return Array.from({ length: 70 }, (_, index) => filtered[Math.round(index * step)]);
+}
+
 function Modal({ title, subtitle, children, onClose, wide = false, error }: { title: string; subtitle?: string; children: ReactNode; onClose: () => void; wide?: boolean; error?: string }) {
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
@@ -60,7 +99,15 @@ function Modal({ title, subtitle, children, onClose, wide = false, error }: { ti
 }
 
 export default function App() {
+  const assetClassMatch = useMatch("/asset-classes/:assetClassId");
+  const dashboardMatch = useMatch({ path: "/", end: true });
+  const navigate = useNavigate();
   const [workspace, setWorkspace] = useState<WorkspaceData>(emptyWorkspace);
+  const routeAssetClassId = assetClassMatch?.params.assetClassId;
+  const isDashboardRoute = Boolean(dashboardMatch);
+  const isAssetClassRoute = Boolean(assetClassMatch);
+  const isNotFoundRoute = !isDashboardRoute && !isAssetClassRoute;
+  const selectedAssetClass = workspace.assetClasses.find((item) => item.id === routeAssetClassId);
   const [modal, setModal] = useState<ModalState | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -69,6 +116,7 @@ export default function App() {
   const [authError, setAuthError] = useState("");
   const [notice, setNotice] = useState("");
   const [chartRange, setChartRange] = useState<ChartRange>("ALL");
+  const [filtersVisible, setFiltersVisible] = useState(false);
   const [accountSearch, setAccountSearch] = useState("");
   const [assetClassFilter, setAssetClassFilter] = useState("all");
   const [minValueFilter, setMinValueFilter] = useState("");
@@ -107,6 +155,10 @@ export default function App() {
   useEffect(() => { void refresh(); }, [refresh]);
 
   const accountRows = workspace.accounts;
+  const selectedAssetAccounts = useMemo(
+    () => routeAssetClassId ? accountRows.filter((row) => row.account.assetClassId === routeAssetClassId) : [],
+    [accountRows, routeAssetClassId],
+  );
   const displayedAccounts = useMemo(() => {
     const parseFilter = (value: string) => value.trim() === "" ? null : Number(value);
     const minValue = parseFilter(minValueFilter);
@@ -122,7 +174,8 @@ export default function App() {
     const search = accountSearch.trim().toLocaleLowerCase();
     const filtered = accountRows.filter(({ account, metrics }) => {
       if (search && !account.name.toLocaleLowerCase().includes(search)) return false;
-      if (assetClassFilter !== "all" && account.assetClassId !== assetClassFilter) return false;
+      const effectiveAssetClassFilter = routeAssetClassId ?? assetClassFilter;
+      if (effectiveAssetClassFilter !== "all" && account.assetClassId !== effectiveAssetClassFilter) return false;
       if (minValue !== null && (metrics.totalValue === null || metrics.totalValue < minValue)) return false;
       if (maxValue !== null && (metrics.totalValue === null || metrics.totalValue > maxValue)) return false;
       if (minInvested !== null && metrics.totalInvested < minInvested) return false;
@@ -163,7 +216,8 @@ export default function App() {
       if (comparison === 0) return left.account.name.localeCompare(right.account.name, undefined, { sensitivity: "base" });
       return sortDirection === "asc" ? comparison : -comparison;
     });
-  }, [accountRows, workspace.assetClasses, accountSearch, assetClassFilter, minValueFilter, maxValueFilter, minInvestedFilter, maxInvestedFilter, minGainFilter, maxGainFilter, minChangeFilter, maxChangeFilter, minXirrFilter, maxXirrFilter, fromDateFilter, toDateFilter, sortKey, sortDirection]);
+  }, [accountRows, workspace.assetClasses, routeAssetClassId, accountSearch, assetClassFilter, minValueFilter, maxValueFilter, minInvestedFilter, maxInvestedFilter, minGainFilter, maxGainFilter, minChangeFilter, maxChangeFilter, minXirrFilter, maxXirrFilter, fromDateFilter, toDateFilter, sortKey, sortDirection]);
+  const tableAccountCount = selectedAssetClass ? selectedAssetAccounts.length : accountRows.length;
   const displayedValuedAccounts = displayedAccounts.filter((row) => row.metrics.totalValue !== null);
   const displayedTotalValue = displayedValuedAccounts.reduce((sum, row) => sum + (row.metrics.totalValue ?? 0), 0);
   const displayedTotalInvested = displayedAccounts.reduce((sum, row) => sum + row.metrics.totalInvested, 0);
@@ -188,40 +242,20 @@ export default function App() {
       .reduce((sum, row) => sum + (row.metrics.totalValue ?? 0), 0),
   }));
   const totalAllocation = allocation.reduce((sum, item) => sum + item.value, 0);
-  const portfolioHistory = useMemo(() => {
-    const dates = [...new Set(accountRows.flatMap((row) => row.valuations.map((valuation) => valuation.date)))].sort();
-    const series = accountRows.map((row) => row.valuations.slice().sort((a, b) => a.date.localeCompare(b.date)));
-    const positions = series.map(() => 0);
-    const latestValues: Array<number | null> = series.map(() => null);
-    let runningValue = 0;
-    let valuedCount = 0;
-    return dates.map((date) => {
-      for (let index = 0; index < series.length; index += 1) {
-        while (positions[index] < series[index].length && series[index][positions[index]].date <= date) {
-          const nextValue = series[index][positions[index]].totalValue;
-          const previousValue = latestValues[index];
-          runningValue += nextValue - (previousValue ?? 0);
-          if (previousValue === null) valuedCount += 1;
-          latestValues[index] = nextValue;
-          positions[index] += 1;
-        }
-      }
-      return { date, value: runningValue, valuedCount };
-    }).filter((point) => point.valuedCount > 0);
-  }, [accountRows]);
-  const visiblePortfolioHistory = useMemo(() => {
-    if (!portfolioHistory.length) return [];
-    const latestDate = new Date(`${portfolioHistory[portfolioHistory.length - 1].date}T00:00:00Z`);
-    const days = chartRange === "1M" ? 30 : chartRange === "3M" ? 90 : chartRange === "1Y" ? 365 : null;
-    const filtered = days === null ? portfolioHistory : portfolioHistory.filter((point) => {
-      const cutoff = new Date(latestDate);
-      cutoff.setUTCDate(cutoff.getUTCDate() - days);
-      return point.date >= cutoff.toISOString().slice(0, 10);
-    });
-    if (filtered.length <= 70) return filtered;
-    const step = (filtered.length - 1) / 69;
-    return Array.from({ length: 70 }, (_, index) => filtered[Math.round(index * step)]);
-  }, [portfolioHistory, chartRange]);
+  const selectedValuedAccounts = selectedAssetAccounts.filter((row) => row.metrics.totalValue !== null);
+  const selectedAssetValue = selectedValuedAccounts.reduce((sum, row) => sum + (row.metrics.totalValue ?? 0), 0);
+  const selectedAssetInvested = selectedAssetAccounts.reduce((sum, row) => sum + row.metrics.totalInvested, 0);
+  const selectedValuedInvested = selectedValuedAccounts.reduce((sum, row) => sum + row.metrics.totalInvested, 0);
+  const selectedAssetGain = selectedValuedAccounts.length
+    ? selectedValuedAccounts.reduce((sum, row) => sum + (row.metrics.totalGain ?? 0), 0)
+    : null;
+  const selectedAssetGainPercent = selectedAssetGain === null || selectedValuedInvested === 0
+    ? null
+    : selectedAssetGain / selectedValuedInvested;
+  const portfolioHistory = useMemo(() => buildValueHistory(accountRows), [accountRows]);
+  const visiblePortfolioHistory = useMemo(() => trimValueHistory(portfolioHistory, chartRange), [portfolioHistory, chartRange]);
+  const selectedAssetHistory = useMemo(() => buildValueHistory(selectedAssetAccounts), [selectedAssetAccounts]);
+  const visibleSelectedAssetHistory = useMemo(() => trimValueHistory(selectedAssetHistory, chartRange), [selectedAssetHistory, chartRange]);
   const donutBackground = useMemo(() => {
     if (totalAllocation <= 0) return "conic-gradient(#e8eeeb 0 100%)";
     let current = 0;
@@ -346,6 +380,7 @@ export default function App() {
     }
     if (!window.confirm(`Archive “${assetClass.name}”? Its accounts and history will remain available.`)) return;
     await mutate(() => api.archiveAssetClass(assetClass.id), "Asset class archived.");
+    if (routeAssetClassId === assetClass.id) navigate("/");
   }
 
   async function archiveAccount(account: Account) {
@@ -356,6 +391,7 @@ export default function App() {
   async function deleteAssetClass(assetClass: AssetClass) {
     if (!window.confirm(`Permanently delete “${assetClass.name}” and all accounts, transactions, and valuations in this asset class? This cannot be undone.`)) return;
     await mutate(() => api.deleteAssetClass(assetClass.id), "Asset class and its investment records deleted.");
+    if (routeAssetClassId === assetClass.id) navigate("/");
   }
 
   async function deleteAccount(account: Account) {
@@ -465,15 +501,17 @@ export default function App() {
       <aside className="sidebar">
         <div className="brand"><span className="brand-mark">F</span><span>folio<span className="brand-light">pulse</span></span></div>
         <div className="workspace-label">WORKSPACE</div>
-        <button className="nav-item active"><span>▦</span> Overview</button>
+        <NavLink to="/" end className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}><span>▦</span> Overview</NavLink>
         <button className="nav-item" onClick={() => document.getElementById("accounts")?.scrollIntoView({ behavior: "smooth" })}><span>◫</span> Accounts <span className="nav-count">{accountRows.length}</span></button>
         <button className="nav-item" onClick={() => document.getElementById("accounts")?.scrollIntoView({ behavior: "smooth" })}><span>⇄</span> Activity</button>
         <div className="side-divider" />
         <div className="side-label-row"><div className="workspace-label">ASSET CLASSES</div><button className="mini-add" aria-label="Add asset class" onClick={() => setModal({ kind: "asset-class" })}>＋</button></div>
         {workspace.assetClasses.map((item, index) => (
-          <div className="class-row" key={item.id}>
-            <span className="class-color" style={{ backgroundColor: palette[index % palette.length] }} />
-            <span className="class-name">{item.name}</span>
+          <div className={`class-row${routeAssetClassId === item.id ? " selected" : ""}`} key={item.id}>
+            <NavLink to={`/asset-classes/${item.id}`} className={({ isActive }) => `class-nav-link${isActive ? " active" : ""}`}>
+              <span className="class-color" style={{ backgroundColor: palette[index % palette.length] }} />
+              <span className="class-name">{item.name}</span>
+            </NavLink>
             <span className="class-tools"><button aria-label={`Rename ${item.name}`} onClick={() => setModal({ kind: "asset-class", assetClass: item })}>✎</button><button aria-label={`Archive ${item.name}`} title="Archive" onClick={() => void archiveAssetClass(item)}>×</button><button aria-label={`Delete ${item.name}`} title="Delete permanently" onClick={() => void deleteAssetClass(item)}>⌫</button></span>
           </div>
         ))}
@@ -482,12 +520,13 @@ export default function App() {
       </aside>
 
       <section className="main-area">
-        <header className="topbar"><div className="breadcrumb">Portfolio <span>/</span> Overview</div><div className="top-actions"><span className={`updated${error ? " offline" : ""}`}><i />{loading ? "Loading portfolio" : error ? "API unavailable" : "Connected to portfolio"}</span><button className="sign-out-button" onClick={signOut}>Sign out</button><div className="avatar small">FP</div></div></header>
+        <header className="topbar"><div className="breadcrumb">Portfolio <span>/</span> {selectedAssetClass?.name ?? (isAssetClassRoute && loading ? "Loading asset class" : isNotFoundRoute ? "Page not found" : "Overview")}</div><div className="top-actions"><span className={`updated${error ? " offline" : ""}`}><i />{loading ? "Loading portfolio" : error ? "API unavailable" : "Connected to portfolio"}</span><button className="sign-out-button" onClick={signOut}>Sign out</button><div className="avatar small">FP</div></div></header>
         <div className="content">
-          <div className="page-heading"><div><div className="eyebrow">{formattedDate.toUpperCase()}</div><h1>Your portfolio</h1><p>A clear view of everything you’re building.</p></div><button className="primary-button" onClick={() => setModal({ kind: "entry", mode: "transaction" })}>＋ <span>Add entry</span></button></div>
+          <div className="page-heading"><div><div className="eyebrow">{formattedDate.toUpperCase()}</div><h1>{isDashboardRoute ? "Your portfolio" : selectedAssetClass?.name ?? (isAssetClassRoute && loading ? "Loading asset class" : "Page not found")}</h1><p>{isDashboardRoute ? "A clear view of everything you’re building." : selectedAssetClass ? "Performance and accounts for this asset class." : isAssetClassRoute && loading ? "Loading your asset class data." : "The requested page could not be found."}</p></div>{!isNotFoundRoute && <button className="primary-button" disabled={isAssetClassRoute && selectedAssetAccounts.length === 0} onClick={() => setModal({ kind: "entry", mode: "transaction", accountId: isAssetClassRoute ? selectedAssetAccounts[0]?.account.id : undefined })}>＋ <span>Add entry</span></button>}</div>
           {error && <div className="notice error-notice"><span>{error}</span><button onClick={() => void refresh()}>Retry</button></div>}
           {notice && !error && <div className="notice success-notice"><span>{notice}</span><button aria-label="Dismiss message" onClick={() => setNotice("")}>×</button></div>}
 
+          {isDashboardRoute && <>
           <section className="metrics-grid">
             <article className="metric-card featured"><div className="card-label">TOTAL VALUE <span className="info">i</span></div><div className="metric-value">{moneyText(totalValue)}</div><div className="metric-foot"><span className={`positive-pill${(totalGainPercent ?? 0) < 0 ? " negative-pill" : ""}`}>{percentText(totalGainPercent)}</span><span>gain on valued accounts</span></div><div className="metric-sub">{valuedAccounts.length} of {accountRows.length} accounts valued</div></article>
             <article className="metric-card"><div className="card-label">TOTAL INVESTED <span className="tiny-icon">↗</span></div><div className={`metric-value${negativeClass(totalInvested)}`}>{moneyText(totalInvested)}</div><div className="metric-sub">Across {accountRows.length} accounts</div></article>
@@ -502,11 +541,27 @@ export default function App() {
           <section className="panel allocation-panel"><div className="panel-heading"><div><h2>Allocation</h2><p>How your portfolio is distributed</p></div><span className="select-button">By asset class</span></div>
             {allocation.length === 0 ? <div className="empty-inline">Add an asset class and account to see portfolio allocation.</div> : <div className="allocation-content"><div className="donut-wrap"><div className="donut" style={{ background: donutBackground }}><div><strong>{moneyText(totalValue)}</strong><small>Total value</small></div></div></div><div className="allocation-list">{allocation.map((item, index) => <div className="allocation-row" key={item.id}><span className="legend-dot" style={{ backgroundColor: palette[index % palette.length] }} /><span className="allocation-name">{item.name}</span><div className="allocation-bar"><i style={{ width: `${totalValue ? (item.value / totalValue) * 100 : 0}%`, backgroundColor: palette[index % palette.length] }} /></div><strong>{totalValue ? ((item.value / totalValue) * 100).toFixed(1) : "0.0"}%</strong><small>{moneyText(item.value)}</small></div>)}</div></div>}
           </section>
+          </>}
 
-          <section className="panel accounts-panel" id="accounts"><div className="panel-heading"><div><h2>Accounts</h2><p>Your investment accounts and latest performance</p></div><button className="text-button" onClick={() => setModal({ kind: "account" })}>＋ Add account</button></div>
-            <div className="account-filters" aria-label="Filter accounts">
+          {isAssetClassRoute && selectedAssetClass && <>
+            <section className="metrics-grid asset-class-metrics">
+              <article className="metric-card featured"><div className="card-label">TOTAL VALUE</div><div className="metric-value">{moneyText(selectedAssetValue)}</div><div className="metric-sub">Latest valuation · {selectedValuedAccounts.length} of {selectedAssetAccounts.length} accounts</div></article>
+              <article className="metric-card"><div className="card-label">TOTAL INVESTED</div><div className={`metric-value${negativeClass(selectedAssetInvested)}`}>{moneyText(selectedAssetInvested)}</div><div className="metric-sub">Across {selectedAssetAccounts.length} accounts</div></article>
+              <article className="metric-card"><div className="card-label">TOTAL GAIN / LOSS</div><div className={`metric-value${selectedAssetGain === null ? "" : selectedAssetGain < 0 ? " negative-text" : " green-text"}`}>{moneyText(selectedAssetGain)}</div><div className="metric-sub"><span className={negativeClass(selectedAssetGainPercent)}>{percentText(selectedAssetGainPercent)}</span> on valued accounts</div></article>
+              <article className="metric-card"><div className="card-label">ACCOUNTS</div><div className="metric-value">{selectedAssetAccounts.length}</div><div className="metric-sub">In this asset class</div></article>
+            </section>
+            <section className="panel chart-panel"><div className="panel-heading"><div><h2>{selectedAssetClass.name} value over time</h2><p>Sum of the latest recorded valuation for each account</p></div><div className="range-switch" aria-label="Chart date range">{(["1M", "3M", "1Y", "ALL"] as ChartRange[]).map((range) => <button key={range} type="button" className={chartRange === range ? "selected" : ""} onClick={() => setChartRange(range)}>{range}</button>)}</div></div>
+              {visibleSelectedAssetHistory.length ? <div className="portfolio-chart"><ResponsiveContainer width="100%" height="100%"><AreaChart data={visibleSelectedAssetHistory} margin={{ top: 12, right: 10, bottom: 0, left: 0 }}><defs><linearGradient id="assetClassValueFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#4c9279" stopOpacity={0.2} /><stop offset="95%" stopColor="#4c9279" stopOpacity={0.015} /></linearGradient></defs><CartesianGrid vertical={false} stroke="#edf1ef" strokeDasharray="3 4" /><XAxis dataKey="date" tickFormatter={(value: string) => new Date(`${value}T00:00:00`).toLocaleDateString("en-IN", { month: "short", year: "2-digit" })} tick={{ fill: "#98a29f", fontSize: 9 }} tickLine={false} axisLine={false} minTickGap={30} /><YAxis tickFormatter={(value: number) => value >= 1000000 ? `₹${(value / 1000000).toFixed(1)}M` : `₹${(value / 1000).toFixed(0)}k`} tick={{ fill: "#98a29f", fontSize: 9 }} tickLine={false} axisLine={false} width={58} /><Tooltip labelFormatter={(value) => dateText(String(value))} formatter={(value) => [moneyText(Number(value)), "Asset class value"]} contentStyle={{ border: "1px solid #e6ece8", borderRadius: 7, fontSize: 10, boxShadow: "0 5px 18px #18372812" }} /><Area type="monotone" dataKey="value" stroke="#4b8c75" strokeWidth={2.2} fill="url(#assetClassValueFill)" activeDot={{ r: 4, strokeWidth: 0, fill: "#36735e" }} /></AreaChart></ResponsiveContainer></div> : <div className="chart-empty"><span className="chart-empty-icon">⌁</span><strong>No valuation history yet</strong><span>Record a valuation for an account in this asset class to see its growth.</span></div>}
+            </section>
+          </>}
+
+          {isNotFoundRoute && <div className="panel route-not-found"><strong>Page not found</strong><p>Use the navigation to open an asset class or return to the overview.</p><NavLink className="secondary-button" to="/">Back to overview</NavLink></div>}
+          {isAssetClassRoute && !selectedAssetClass && !loading && !error && <div className="panel route-not-found"><strong>Asset class not found</strong><p>It may have been archived or deleted.</p><NavLink className="secondary-button" to="/">Back to overview</NavLink></div>}
+
+          {(isDashboardRoute || (isAssetClassRoute && selectedAssetClass)) && <section className="panel accounts-panel" id="accounts"><div className="panel-heading"><div><h2>{selectedAssetClass ? `${selectedAssetClass.name} accounts` : "Accounts"}</h2><p>{selectedAssetClass ? "Accounts and latest performance in this asset class." : "Your investment accounts and latest performance"}</p></div><div className="account-panel-actions"><button className={`filter-toggle${filtersVisible ? " active" : ""}`} type="button" aria-label={filtersVisible ? "Hide filters" : "Show filters"} aria-expanded={filtersVisible} aria-controls="account-filters" title={filtersVisible ? "Hide filters" : "Show filters"} onClick={() => setFiltersVisible((visible) => !visible)}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14l-5.4 6.1v4.2l-3.2 1.7v-5.9L3 4Z" /></svg><span>Filters</span></button><button className="text-button" onClick={() => setModal({ kind: "account" })}>＋ Add account</button></div></div>
+            {filtersVisible && <div className="account-filters" id="account-filters" aria-label="Filter accounts">
               <label className="filter-group">Account<input type="search" value={accountSearch} onChange={(event) => setAccountSearch(event.target.value)} placeholder="Search name" /></label>
-              <label className="filter-group">Asset class<select value={assetClassFilter} onChange={(event) => setAssetClassFilter(event.target.value)}><option value="all">All classes</option>{workspace.assetClasses.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+              {!routeAssetClassId && <label className="filter-group">Asset class<select value={assetClassFilter} onChange={(event) => setAssetClassFilter(event.target.value)}><option value="all">All classes</option>{workspace.assetClasses.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
               <NumericRangeFilter label="Total value (INR)" min={minValueFilter} max={maxValueFilter} setMin={setMinValueFilter} setMax={setMaxValueFilter} />
               <NumericRangeFilter label="Total invested (INR)" min={minInvestedFilter} max={maxInvestedFilter} setMin={setMinInvestedFilter} setMax={setMaxInvestedFilter} />
               <NumericRangeFilter label="Gain / loss (INR)" min={minGainFilter} max={maxGainFilter} setMin={setMinGainFilter} setMax={setMaxGainFilter} />
@@ -514,7 +569,7 @@ export default function App() {
               <NumericRangeFilter label="XIRR (%)" min={minXirrFilter} max={maxXirrFilter} setMin={setMinXirrFilter} setMax={setMaxXirrFilter} step="0.1" />
               <DateRangeFilter min={fromDateFilter} max={toDateFilter} setMin={setFromDateFilter} setMax={setToDateFilter} />
               <button className="clear-filters" onClick={clearAccountFilters}>Clear filters</button>
-            </div>
+            </div>}
             <div className="table-wrap"><table><thead><tr>{sortHeading("ACCOUNT", "name")}{sortHeading("ASSET CLASS", "assetClass")}{sortHeading("TOTAL VALUE", "totalValue")}{sortHeading("TOTAL INVESTED", "totalInvested")}{sortHeading("GAIN / LOSS", "totalGain")}{sortHeading("CHANGE IN GAIN", "changeInGain")}{sortHeading("XIRR", "xirr")}{sortHeading("LAST UPDATED", "valuationDate")}<th /></tr></thead>
               <tbody>{displayedAccounts.map(({ account, metrics }) => {
                 const assetClass = workspace.assetClasses.find((item) => item.id === account.assetClassId);
@@ -522,11 +577,13 @@ export default function App() {
               })}</tbody>
               {displayedAccounts.length > 0 && <tfoot><tr className="portfolio-total-row"><td><strong>Filtered total</strong></td><td><small>{displayedValuedAccounts.length}/{displayedAccounts.length} valued</small></td><td className={`amount${negativeClass(displayedTotalValue)}`}>{moneyText(displayedTotalValue)}</td><td className={`amount${negativeClass(displayedTotalInvested)}`}>{moneyText(displayedTotalInvested)}</td><td><strong className={`gain-cell${negativeClass(displayedTotalGain)}`}>{moneyText(displayedValuedAccounts.length ? displayedTotalGain : null)}</strong><small className={`gain-percent${negativeClass(displayedTotalGainPercent)}`}>{percentText(displayedTotalGainPercent)}</small></td><td><strong className={`gain-cell${negativeClass(displayedChangeRows.length ? displayedTotalChange : null)}`}>{moneyText(displayedChangeRows.length ? displayedTotalChange : null)}</strong><small className={`gain-percent${negativeClass(displayedChangePercent)}`}>{percentText(displayedChangePercent)}</small></td><td className="return-cell">—</td><td /><td /></tr></tfoot>}
             </table></div>
-            {!loading && accountRows.length === 0 && !error && <div className="empty-table"><div className="empty-mark">＋</div><strong>No accounts yet</strong><span>Create an asset class, then add an account to start tracking.</span><button className="primary-button" onClick={() => setModal({ kind: "asset-class" })}>Add asset class</button></div>}
-            {accountRows.length > 0 && displayedAccounts.length === 0 && <div className="empty-inline">No accounts match these filters. <button className="inline-add-link" onClick={clearAccountFilters}>Clear filters</button></div>}
-            <div className="table-footer"><span>Showing <strong>{displayedAccounts.length}</strong> of <strong>{accountRows.length}</strong> accounts</span><button className="add-account" onClick={() => setModal({ kind: "account" })}>＋ Add account</button></div>
-          </section>
-          <footer className="page-footer"><span>Values use the latest recorded valuation for each account.</span><span>Portfolio totals are displayed in INR.</span></footer>
+            {!loading && tableAccountCount === 0 && !error && (selectedAssetClass
+              ? <div className="empty-table"><div className="empty-mark">＋</div><strong>No accounts in this asset class yet</strong><span>Add an account to start tracking its performance.</span><button className="primary-button" onClick={() => setModal({ kind: "account" })}>Add account</button></div>
+              : <div className="empty-table"><div className="empty-mark">＋</div><strong>No accounts yet</strong><span>Create an asset class, then add an account to start tracking.</span><button className="primary-button" onClick={() => setModal({ kind: "asset-class" })}>Add asset class</button></div>)}
+            {tableAccountCount > 0 && displayedAccounts.length === 0 && <div className="empty-inline">No accounts match these filters. <button className="inline-add-link" onClick={clearAccountFilters}>Clear filters</button></div>}
+            <div className="table-footer"><span>Showing <strong>{displayedAccounts.length}</strong> of <strong>{tableAccountCount}</strong> accounts</span><button className="add-account" onClick={() => setModal({ kind: "account" })}>＋ Add account</button></div>
+          </section>}
+          {(isDashboardRoute || (isAssetClassRoute && selectedAssetClass)) && <footer className="page-footer"><span>Values use the latest recorded valuation for each account.</span><span>Portfolio totals are displayed in INR.</span></footer>}
         </div>
       </section>
 
@@ -535,13 +592,13 @@ export default function App() {
       </Modal>}
 
       {modal?.kind === "account" && <Modal title={modal.account ? "Edit account" : "Add account"} subtitle="Accounts hold transactions and dated valuations." onClose={() => setModal(null)} error={error}>
-        <form className="form-body" onSubmit={(event) => void saveAccount(event)}><label>Account name<input name="name" required minLength={1} maxLength={160} defaultValue={modal.account?.name ?? ""} placeholder="e.g. Long-term portfolio" autoFocus /></label><label>Asset class<select name="assetClassId" required defaultValue={modal.account?.assetClassId ?? workspace.assetClasses[0]?.id ?? ""}><option value="" disabled>Select an asset class</option>{workspace.assetClasses.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>{workspace.assetClasses.length === 0 && <small className="field-help">Add an asset class first.</small>}</label><label>Currency<select value="INR" disabled><option value="INR">INR — Indian rupee</option></select><small className="field-help">The initial portfolio view uses INR totals.</small></label><label>Notes <span className="optional-label">Optional</span><textarea name="notes" rows={2} defaultValue={modal.account?.notes ?? ""} placeholder="Broker, goal, or other details" /></label><FormActions saving={saving} onCancel={() => setModal(null)} submitLabel={modal.account ? "Save changes" : "Add account"} disabled={!workspace.assetClasses.length} /></form>
+        <form className="form-body" onSubmit={(event) => void saveAccount(event)}><label>Account name<input name="name" required minLength={1} maxLength={160} defaultValue={modal.account?.name ?? ""} placeholder="e.g. Long-term portfolio" autoFocus /></label><label>Asset class<select name="assetClassId" required defaultValue={modal.account?.assetClassId ?? routeAssetClassId ?? workspace.assetClasses[0]?.id ?? ""}><option value="" disabled>Select an asset class</option>{workspace.assetClasses.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>{workspace.assetClasses.length === 0 && <small className="field-help">Add an asset class first.</small>}</label><label>Currency<select value="INR" disabled><option value="INR">INR — Indian rupee</option></select><small className="field-help">The initial portfolio view uses INR totals.</small></label><label>Notes <span className="optional-label">Optional</span><textarea name="notes" rows={2} defaultValue={modal.account?.notes ?? ""} placeholder="Broker, goal, or other details" /></label><FormActions saving={saving} onCancel={() => setModal(null)} submitLabel={modal.account ? "Save changes" : "Add account"} disabled={!workspace.assetClasses.length} /></form>
       </Modal>}
 
       {modal?.kind === "entry" && <Modal title={modal.transaction ? "Edit transaction" : modal.valuation ? "Edit valuation" : "Add entry"} subtitle="Record a cash flow or the current account value." onClose={() => setModal(null)} error={error}>
         {!modal.transaction && !modal.valuation && <div className="form-tabs"><button type="button" className={modal.mode === "transaction" ? "selected" : ""} onClick={() => setModal({ ...modal, mode: "transaction" })}>Investment / withdrawal</button><button type="button" className={modal.mode === "valuation" ? "selected" : ""} onClick={() => setModal({ ...modal, mode: "valuation" })}>Account valuation</button></div>}
         <form className="form-body" onSubmit={(event) => void saveEntry(event)}>
-          <label>Account<select name="accountId" required defaultValue={modal.accountId ?? modal.transaction?.accountId ?? modal.valuation?.accountId ?? workspace.accounts[0]?.account.id ?? ""}><option value="" disabled>Select an account</option>{workspace.assetClasses.map((assetClass) => {
+          <label>Account<select name="accountId" required defaultValue={modal.accountId ?? modal.transaction?.accountId ?? modal.valuation?.accountId ?? (routeAssetClassId ? workspace.accounts.find((row) => row.account.assetClassId === routeAssetClassId)?.account.id : undefined) ?? workspace.accounts[0]?.account.id ?? ""}><option value="" disabled>Select an account</option>{workspace.assetClasses.map((assetClass) => {
             const classAccounts = workspace.accounts.filter((row) => row.account.assetClassId === assetClass.id);
             return classAccounts.length ? <optgroup key={assetClass.id} label={assetClass.name}>{classAccounts.map(({ account }) => <option key={account.id} value={account.id}>{account.name}</option>)}</optgroup> : null;
           })}</select><small className="field-help">Entries are saved to an account within an asset class.</small><button className="inline-add-link" type="button" onClick={(event) => {
