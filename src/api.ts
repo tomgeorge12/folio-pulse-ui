@@ -1,34 +1,27 @@
 import type { Account, AccountMetrics, AccountSnapshot, AssetClass, Transaction, TransactionType, Valuation } from "./domain/types";
 
 const API_BASE = (import.meta.env.VITE_API_URL ?? "http://localhost:8000/api/v1").replace(/\/$/, "");
-const AUTH_SESSION_KEY = "folio-pulse-api-auth";
+let csrfToken: string | null = null;
+let csrfRequest: Promise<string> | null = null;
+
+export interface UserProfile {
+  id: string;
+  username: string;
+  email: string | null;
+  email_verified: boolean;
+  pending_email: string | null;
+  created_at: string;
+}
+
+interface LoginResult {
+  user: UserProfile;
+  csrf_token: string;
+}
 
 export class AuthenticationRequiredError extends Error {
-  constructor() {
-    super("Sign in to access this portfolio.");
+  constructor(message = "Sign in to access this portfolio.") {
+    super(message);
     this.name = "AuthenticationRequiredError";
-  }
-}
-
-export function setApiCredentials(username: string, password: string): void {
-  sessionStorage.setItem(AUTH_SESSION_KEY, JSON.stringify({ username, password }));
-}
-
-export function clearApiCredentials(): void {
-  sessionStorage.removeItem(AUTH_SESSION_KEY);
-}
-
-function authorizationHeader(): Record<string, string> {
-  const saved = sessionStorage.getItem(AUTH_SESSION_KEY);
-  if (!saved) return {};
-  try {
-    const { username, password } = JSON.parse(saved) as { username: string; password: string };
-    const bytes = new TextEncoder().encode(`${username}:${password}`);
-    const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
-    return { Authorization: `Basic ${btoa(binary)}` };
-  } catch {
-    clearApiCredentials();
-    return {};
   }
 }
 
@@ -113,13 +106,21 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(`${API_BASE}${path}`, {
       ...init,
-      headers: { "Content-Type": "application/json", ...authorizationHeader(), ...init?.headers },
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        ...(csrfToken && (init?.method ?? "GET").toUpperCase() !== "GET" ? { "X-CSRF-Token": csrfToken } : {}),
+        ...init?.headers,
+      },
     });
   } catch {
     throw new Error(`Can't reach the API at ${API_BASE}. Start the backend and try again.`);
   }
 
-  if (response.status === 401) throw new AuthenticationRequiredError();
+  if (response.status === 401) {
+    const payload = await response.json().catch(() => null) as { detail?: unknown } | null;
+    throw new AuthenticationRequiredError(typeof payload?.detail === "string" ? payload.detail : undefined);
+  }
   if (!response.ok) {
     const payload = await response.json().catch(() => null) as { detail?: unknown } | null;
     const detail = Array.isArray(payload?.detail)
@@ -201,6 +202,49 @@ export async function loadWorkspace(): Promise<WorkspaceData> {
 }
 
 export const api = {
+  login: async (body: { username: string; password: string }) => {
+    const result = await request<LoginResult>("/auth/login", { method: "POST", body: JSON.stringify(body) });
+    csrfToken = result.csrf_token;
+    csrfRequest = null;
+    return result.user;
+  },
+  register: (body: { username: string; email: string; password: string }) =>
+    request<{ message: string }>("/auth/register", { method: "POST", body: JSON.stringify(body) }),
+  verifyEmail: (token: string) =>
+    request<{ message: string }>("/auth/verify-email", { method: "POST", body: JSON.stringify({ token }) }),
+  resendVerification: (email: string) =>
+    request<{ message: string }>("/auth/resend-verification", { method: "POST", body: JSON.stringify({ email }) }),
+  forgotPassword: (email: string) =>
+    request<{ message: string }>("/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) }),
+  resetPassword: (token: string, newPassword: string) =>
+    request<{ message: string }>("/auth/reset-password", { method: "POST", body: JSON.stringify({ token, new_password: newPassword }) }),
+  me: () => request<UserProfile>("/auth/me"),
+  getCsrf: () => {
+    if (csrfToken) return Promise.resolve(csrfToken);
+    if (!csrfRequest) {
+      csrfRequest = request<{ csrf_token: string }>("/auth/csrf").then((result) => {
+        csrfToken = result.csrf_token;
+        return result.csrf_token;
+      }).finally(() => { csrfRequest = null; });
+    }
+    return csrfRequest;
+  },
+  logout: async () => {
+    try {
+      await request<{ message: string }>("/auth/logout", { method: "POST" });
+    } finally {
+      csrfToken = null;
+      csrfRequest = null;
+    }
+  },
+  updateProfile: async (body: { username?: string; email?: string; current_password: string }) =>
+    request<{ user: UserProfile; message: string }>("/auth/profile", { method: "PATCH", body: JSON.stringify(body) }),
+  changePassword: async (body: { current_password: string; new_password: string }) => {
+    const result = await request<LoginResult>("/auth/change-password", { method: "POST", body: JSON.stringify(body) });
+    csrfToken = result.csrf_token;
+    csrfRequest = null;
+    return result.user;
+  },
   createAssetClass: (body: { name: string; description?: string }) =>
     request<ApiAssetClass>("/asset-classes", { method: "POST", body: JSON.stringify(body) }),
   updateAssetClass: (id: string, body: { name?: string; description?: string | null }) =>

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { NavLink, useMatch, useNavigate } from "react-router-dom";
-import { api, AuthenticationRequiredError, clearApiCredentials, loadWorkspace, setApiCredentials, type WorkspaceData } from "./api";
+import { Navigate, NavLink, useLocation, useMatch, useNavigate } from "react-router-dom";
+import { api, AuthenticationRequiredError, loadWorkspace, type UserProfile, type WorkspaceData } from "./api";
+import { AuthPages, ProfilePage } from "./AuthPages";
 import type { Account, AssetClass, Transaction, TransactionType, Valuation } from "./domain/types";
 
 type EntryMode = "transaction" | "valuation";
@@ -102,18 +103,21 @@ export default function App() {
   const assetClassMatch = useMatch("/asset-classes/:assetClassId");
   const dashboardMatch = useMatch({ path: "/", end: true });
   const navigate = useNavigate();
+  const location = useLocation();
   const [workspace, setWorkspace] = useState<WorkspaceData>(emptyWorkspace);
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authPageError, setAuthPageError] = useState("");
   const routeAssetClassId = assetClassMatch?.params.assetClassId;
   const isDashboardRoute = Boolean(dashboardMatch);
   const isAssetClassRoute = Boolean(assetClassMatch);
-  const isNotFoundRoute = !isDashboardRoute && !isAssetClassRoute;
+  const isProfileRoute = location.pathname === "/profile";
+  const isNotFoundRoute = !isDashboardRoute && !isAssetClassRoute && !isProfileRoute;
   const selectedAssetClass = workspace.assetClasses.find((item) => item.id === routeAssetClassId);
   const [modal, setModal] = useState<ModalState | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [authRequired, setAuthRequired] = useState(false);
-  const [authError, setAuthError] = useState("");
   const [notice, setNotice] = useState("");
   const [chartRange, setChartRange] = useState<ChartRange>("ALL");
   const [filtersVisible, setFiltersVisible] = useState(false);
@@ -139,10 +143,10 @@ export default function App() {
     setError("");
     try {
       setWorkspace(await loadWorkspace());
-      setAuthRequired(false);
     } catch (cause) {
       if (cause instanceof AuthenticationRequiredError) {
-        setAuthRequired(true);
+        setUser(null);
+        navigate("/login", { replace: true });
         setError("");
       } else {
         setError(cause instanceof Error ? cause.message : "Unable to load portfolio data.");
@@ -150,9 +154,26 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [navigate]);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const currentUser = await api.me();
+        await api.getCsrf();
+        const data = await loadWorkspace();
+        if (active) { setUser(currentUser); setWorkspace(data); }
+      } catch (cause) {
+        if (!active) return;
+        if (cause instanceof AuthenticationRequiredError) {
+          setUser(null);
+          if (!location.pathname.startsWith("/login") && !["/register", "/verify-email", "/forgot-password", "/reset-password"].includes(location.pathname)) navigate("/login", { replace: true });
+        } else setAuthPageError(cause instanceof Error ? cause.message : "Unable to connect to the API.");
+      } finally { if (active) { setAuthReady(true); setLoading(false); } }
+    })();
+    return () => { active = false; };
+  }, []);
 
   const accountRows = workspace.accounts;
   const selectedAssetAccounts = useMemo(
@@ -420,31 +441,18 @@ export default function App() {
   const historyRow = modal?.kind === "history" ? workspace.accounts.find((row) => row.account.id === modal.accountId) : undefined;
   const formattedDate = new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(new Date());
 
-  async function signIn(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    setApiCredentials(String(form.get("username") ?? ""), String(form.get("password") ?? ""));
-    setAuthError("");
-    setLoading(true);
-    try {
-      setWorkspace(await loadWorkspace());
-      setAuthRequired(false);
-    } catch (cause) {
-      clearApiCredentials();
-      setAuthRequired(true);
-      setAuthError(cause instanceof AuthenticationRequiredError
-        ? "The username or password is incorrect."
-        : cause instanceof Error ? cause.message : "Unable to connect to the API.");
-    } finally {
-      setLoading(false);
-    }
+  async function completeLogin(currentUser: UserProfile) {
+    const data = await loadWorkspace();
+    setWorkspace(data);
+    setUser(currentUser);
+    setAuthPageError("");
   }
 
-  function signOut() {
-    clearApiCredentials();
+  async function signOut() {
+    try { await api.logout(); } catch { /* The server may already have expired the session. */ }
     setWorkspace(emptyWorkspace);
-    setAuthError("");
-    setAuthRequired(true);
+    setUser(null);
+    navigate("/login", { replace: true });
   }
 
   function setSort(key: AccountSortKey) {
@@ -478,23 +486,10 @@ export default function App() {
     setToDateFilter("");
   }
 
-  if (authRequired) {
-    return (
-      <main className="auth-screen">
-        <section className="auth-card">
-          <div className="brand auth-brand"><span className="brand-mark">F</span><span>folio<span className="brand-light">pulse</span></span></div>
-          <h1>Sign in to your portfolio</h1>
-          <p>This private workspace is protected by its owner credentials.</p>
-          {authError && <div className="modal-error" role="alert">{authError}</div>}
-          <form className="form-body" onSubmit={(event) => void signIn(event)}>
-            <label>Username<input name="username" autoComplete="username" required autoFocus /></label>
-            <label>Password<input name="password" type="password" autoComplete="current-password" required /></label>
-            <button className="primary-button auth-submit" type="submit" disabled={loading}>{loading ? "Connecting…" : "Sign in"}</button>
-          </form>
-        </section>
-      </main>
-    );
-  }
+  const publicAuthRoutes = ["/login", "/register", "/verify-email", "/forgot-password", "/reset-password"];
+  if (!authReady) return <main className="auth-screen"><section className="auth-card"><div className="brand auth-brand"><span className="brand-mark">F</span><span>folio<span className="brand-light">pulse</span></span></div><p>Connecting to your private portfolio…</p></section></main>;
+  if (!user) return <AuthPages onLogin={completeLogin} initialError={authPageError} />;
+  if (publicAuthRoutes.includes(location.pathname)) return <Navigate to="/" replace />;
 
   return (
     <main className="shell">
@@ -516,15 +511,17 @@ export default function App() {
           </div>
         ))}
             <button className="add-class" onClick={() => setModal({ kind: "asset-class" })}>＋ Add asset class</button>
-        <div className="sidebar-bottom"><div className="avatar">FP</div><div><strong>My portfolio</strong><small>Personal workspace</small></div><span className="more">···</span></div>
+        <div className="sidebar-bottom"><div className="avatar">{user.username.slice(0, 2).toUpperCase()}</div><div><NavLink className="profile-nav-link" to="/profile"><strong>{user.username}</strong><small>Profile & security</small></NavLink></div><button className="more sign-out-side" type="button" onClick={() => void signOut()} aria-label="Sign out">↗</button></div>
       </aside>
 
       <section className="main-area">
-        <header className="topbar"><div className="breadcrumb">Portfolio <span>/</span> {selectedAssetClass?.name ?? (isAssetClassRoute && loading ? "Loading asset class" : isNotFoundRoute ? "Page not found" : "Overview")}</div><div className="top-actions"><span className={`updated${error ? " offline" : ""}`}><i />{loading ? "Loading portfolio" : error ? "API unavailable" : "Connected to portfolio"}</span><button className="sign-out-button" onClick={signOut}>Sign out</button><div className="avatar small">FP</div></div></header>
+        <header className="topbar"><div className="breadcrumb">Portfolio <span>/</span> {isProfileRoute ? "Profile" : selectedAssetClass?.name ?? (isAssetClassRoute && loading ? "Loading asset class" : isNotFoundRoute ? "Page not found" : "Overview")}</div><div className="top-actions"><span className={`updated${error ? " offline" : ""}`}><i />{loading ? "Loading portfolio" : error ? "API unavailable" : "Connected to portfolio"}</span><NavLink className="profile-top-link" to="/profile">{user.username}</NavLink><button className="sign-out-button" onClick={() => void signOut()}>Sign out</button></div></header>
         <div className="content">
-          <div className="page-heading"><div><div className="eyebrow">{formattedDate.toUpperCase()}</div><h1>{isDashboardRoute ? "Your portfolio" : selectedAssetClass?.name ?? (isAssetClassRoute && loading ? "Loading asset class" : "Page not found")}</h1><p>{isDashboardRoute ? "A clear view of everything you’re building." : selectedAssetClass ? "Performance and accounts for this asset class." : isAssetClassRoute && loading ? "Loading your asset class data." : "The requested page could not be found."}</p></div>{!isNotFoundRoute && <button className="primary-button" disabled={isAssetClassRoute && selectedAssetAccounts.length === 0} onClick={() => setModal({ kind: "entry", mode: "transaction", accountId: isAssetClassRoute ? selectedAssetAccounts[0]?.account.id : undefined })}>＋ <span>Add entry</span></button>}</div>
+          {!isProfileRoute && <div className="page-heading"><div><div className="eyebrow">{formattedDate.toUpperCase()}</div><h1>{isDashboardRoute ? "Your portfolio" : selectedAssetClass?.name ?? (isAssetClassRoute && loading ? "Loading asset class" : "Page not found")}</h1><p>{isDashboardRoute ? "A clear view of everything you’re building." : selectedAssetClass ? "Performance and accounts for this asset class." : isAssetClassRoute && loading ? "Loading your asset class data." : "The requested page could not be found."}</p></div>{!isNotFoundRoute && <button className="primary-button" disabled={isAssetClassRoute && selectedAssetAccounts.length === 0} onClick={() => setModal({ kind: "entry", mode: "transaction", accountId: isAssetClassRoute ? selectedAssetAccounts[0]?.account.id : undefined })}>＋ <span>Add entry</span></button>}</div>}
           {error && <div className="notice error-notice"><span>{error}</span><button onClick={() => void refresh()}>Retry</button></div>}
           {notice && !error && <div className="notice success-notice"><span>{notice}</span><button aria-label="Dismiss message" onClick={() => setNotice("")}>×</button></div>}
+
+          {isProfileRoute && <ProfilePage user={user} onUserUpdate={setUser} />}
 
           {isDashboardRoute && <>
           <section className="metrics-grid">
