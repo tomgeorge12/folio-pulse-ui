@@ -181,6 +181,9 @@ export function AuthPages({ onLogin, initialError = "" }: { onLogin: (user: User
 }
 
 export function ProfilePage({ user, onUserUpdate }: { user: UserProfile; onUserUpdate: (user: UserProfile) => void }) {
+  const [pendingProfile, setPendingProfile] = useState<{ username?: string; email?: string } | null>(null);
+  const [confirmationPassword, setConfirmationPassword] = useState("");
+  const [confirmationError, setConfirmationError] = useState("");
   const [profileBusy, setProfileBusy] = useState(false);
   const [passwordBusy, setPasswordBusy] = useState(false);
   const [profileError, setProfileError] = useState("");
@@ -188,31 +191,39 @@ export function ProfilePage({ user, onUserUpdate }: { user: UserProfile; onUserU
   const [profileMessage, setProfileMessage] = useState("");
   const [passwordMessage, setPasswordMessage] = useState("");
 
-  async function updateProfile(event: FormEvent<HTMLFormElement>) {
+  function updateProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const values = new FormData(form);
     const username = String(values.get("username") ?? "").trim();
     const email = String(values.get("email") ?? "").trim();
-    const body: { username?: string; email?: string; current_password: string } = {
-      current_password: String(values.get("current_password") ?? ""),
-    };
+    const body: { username?: string; email?: string } = {};
     if (username && username !== user.username) body.username = username;
     if (email && email.toLowerCase() !== (user.email ?? "").toLowerCase()) body.email = email;
     if (!body.username && !body.email) {
       setProfileError("There are no profile changes to save.");
       return;
     }
-    setProfileBusy(true);
     setProfileError("");
     setProfileMessage("");
+    setConfirmationPassword("");
+    setConfirmationError("");
+    setPendingProfile(body);
+  }
+
+  async function confirmProfileUpdate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!pendingProfile) return;
+    setProfileBusy(true);
+    setConfirmationError("");
     try {
-      const result = await api.updateProfile(body);
+      const result = await api.updateProfile({ ...pendingProfile, current_password: confirmationPassword });
       onUserUpdate(result.user);
       setProfileMessage(result.message);
-      form.reset();
+      setPendingProfile(null);
+      setConfirmationPassword("");
     } catch (cause) {
-      setProfileError(cause instanceof Error ? cause.message : "Unable to update your profile.");
+      setConfirmationError(cause instanceof Error ? cause.message : "Unable to update your profile.");
     } finally {
       setProfileBusy(false);
     }
@@ -255,7 +266,6 @@ export function ProfilePage({ user, onUserUpdate }: { user: UserProfile; onUserU
       <form key={`${user.username}:${user.email ?? ""}:${user.pending_email ?? ""}`} className="form-body profile-form" onSubmit={(event) => void updateProfile(event)}>
         <label>Username<input name="username" minLength={3} maxLength={32} pattern="[A-Za-z0-9][A-Za-z0-9_.-]*" defaultValue={user.username} autoComplete="username" required /></label>
         <label>Email<input name="email" type="email" maxLength={320} defaultValue={user.email ?? user.pending_email ?? ""} autoComplete="email" /></label>
-        <label>Current password<input name="current_password" type="password" autoComplete="current-password" required /></label>
         <div className="profile-actions"><button className="primary-button" type="submit" disabled={profileBusy}>{profileBusy ? "Saving…" : "Save profile"}</button></div>
       </form>
     </section>
@@ -269,5 +279,9 @@ export function ProfilePage({ user, onUserUpdate }: { user: UserProfile; onUserU
         <div className="profile-actions"><button className="primary-button" type="submit" disabled={passwordBusy}>{passwordBusy ? "Updating…" : "Change password"}</button></div>
       </form>
     </section>
+    {pendingProfile && <div className="modal-backdrop" role="presentation"><section className="modal-card profile-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="profile-confirm-title"><header className="modal-heading"><div><h2 id="profile-confirm-title">Confirm profile changes</h2><p>Enter your current password to save these changes.</p></div><button className="modal-close" type="button" aria-label="Cancel profile changes" onClick={() => { setPendingProfile(null); setConfirmationPassword(""); setConfirmationError(""); }}>×</button></header>
+      {confirmationError && <div className="modal-error" role="alert">{confirmationError}</div>}
+      <form className="form-body" onSubmit={(event) => void confirmProfileUpdate(event)}><label>Current password<input type="password" value={confirmationPassword} onChange={(event) => setConfirmationPassword(event.target.value)} autoComplete="current-password" autoFocus required /></label><div className="form-actions"><button className="cancel-button" type="button" onClick={() => { setPendingProfile(null); setConfirmationPassword(""); setConfirmationError(""); }}>Cancel</button><button className="primary-button" type="submit" disabled={profileBusy}>{profileBusy ? "Saving…" : "Confirm and save"}</button></div></form>
+    </section></div>}
   </>;
 }
